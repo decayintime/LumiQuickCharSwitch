@@ -2,7 +2,7 @@
 
 A small button sits above your chat box. Tap it, search or scroll your characters, tap one, and you jump to their latest chat (or a new one if they have none). No tabs.
 
-- Searchable 3-column grid with avatars (6 columns on wide screens)
+- Searchable 3-column grid with avatars, grouped by folder when Lumiverse reports folders
 - Star your favorites (★ button filters to starred only)
 - Recently used characters float to the top
 - Frontend only, needs **no permissions**, nothing leaves your browser
