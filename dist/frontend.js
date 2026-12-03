@@ -49,6 +49,7 @@ export function setup(ctx) {
   let favs = new Set(load(FAV_KEY, []));
   let recent = load(REC_KEY, []);
   let folderNames = {}, collapsed = new Set(load(FOLD_KEY, []));
+  let openedAt = 0;
   let chars = null, charsAt = 0, onlyFavs = false, query = '';
   let btn, back, grid, search, favBtn, raf = 0;
 
@@ -189,7 +190,7 @@ export function setup(ctx) {
   }
   function buildSheet() {
     back = document.createElement('div'); back.className = 'qcs-back';
-    back.addEventListener('click', e => { if (e.target === back) closeSheet(); });
+    back.addEventListener('click', e => { if (e.target === back && Date.now() - openedAt > 450) closeSheet(); });
     const sheet = document.createElement('div'); sheet.className = 'qcs-sheet';
     const top = document.createElement('div'); top.className = 'qcs-top';
     search = document.createElement('input'); search.type = 'search'; search.placeholder = 'Search characters...';
@@ -202,6 +203,8 @@ export function setup(ctx) {
     sheet.append(top, grid); back.append(sheet); document.body.append(back);
   }
   async function openSheet() {
+    if (back && back.style.display === 'block') return;
+    openedAt = Date.now();
     if (!back) buildSheet();
     back.style.display = 'block'; renderMsg('Loading...');
     try { await getChars(); render(); } catch (e) { renderMsg(`Could not load characters (${e.message}).`, true); }
@@ -215,9 +218,21 @@ export function setup(ctx) {
     action = ctx.ui.registerInputBarAction({
       id: 'quick-char-switch', label: 'Quick Character Switch', title: 'Quick Character Switch', name: 'Quick Character Switch',
       description: 'Jump to another character', tooltip: 'Quick Character Switch', iconSvg: ICON, icon: ICON,
-      onClick: openSheet, onTrigger: openSheet, onSelect: openSheet, handler: openSheet, run: openSheet
+      onClick: openSheet, onTrigger: openSheet, onSelect: openSheet, handler: openSheet, run: openSheet,
+      onPress: openSheet, onAction: openSheet, action: openSheet, callback: openSheet, execute: openSheet, onActivate: openSheet, onInvoke: openSheet
     }) || true;
   } catch { action = null; }
+
+  // Safety net: if the menu item's own handler doesn't fire, catch the tap on its label.
+  const onMenuClick = e => {
+    let n = e.target;
+    for (let i = 0; i < 6 && n && n !== document.body; i++, n = n.parentElement) {
+      if (n.closest && n.closest('.qcs-back')) return;
+      const t = (n.textContent || '').trim();
+      if (t.startsWith('Quick Character Switch') && t.length < 140) { setTimeout(openSheet, 60); return; }
+    }
+  };
+  document.addEventListener('click', onMenuClick, true);
 
   // 2) Backup: a drawer tab with an open button (also findable in the command palette).
   let tab = null;
@@ -261,6 +276,7 @@ export function setup(ctx) {
   }
 
   return () => {
+    document.removeEventListener('click', onMenuClick, true);
     clearInterval(poll); if (obs) obs.disconnect(); cancelAnimationFrame(raf);
     try { action && action.destroy && action.destroy(); } catch { /* ignore */ }
     try { action && action.remove && action.remove(); } catch { /* ignore */ }
