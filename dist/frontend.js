@@ -75,38 +75,50 @@ export function setup(ctx) {
     return chars;
   }
 
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function chatsFor(cid) {
+    try { const r = await ctx.chats.listForCharacter(cid); const l = listOf(r); if (l.length || Array.isArray(r)) return l; } catch { /* fall back to REST */ }
+    return listOf(await api(`/chats?characterId=${encodeURIComponent(cid)}`));
+  }
   // Opens the chat for a character: reuse their newest chat, otherwise start one.
   async function openCharacter(c) {
     let chat;
     try {
-      const chats = listOf(await api(`/chats?characterId=${encodeURIComponent(c.id)}`))
-        .filter(x => !x.character_id && !x.characterId ? true : (x.character_id || x.characterId) === c.id);
-      chat = chats.sort((a, b) => timeOf(b) - timeOf(a))[0];
+      const chats = (await chatsFor(c.id)).sort((a, b) => timeOf(b) - timeOf(a));
+      chat = chats[0];
       if (!chat) chat = await api('/chats', { method: 'POST', body: JSON.stringify({ character_id: c.id, characterId: c.id }) });
     } catch (e) {
       return fail(`Could not get a chat for ${nameOf(c)}: ${e.message}`);
     }
-    recent = [c.id, ...recent.filter(x => x !== c.id)].slice(0, 12); save(REC_KEY, recent);
-    if (!(await showChat(c, chat))) return fail('Found the chat, but could not find a way to open it.');
-    closeSheet();
-  }
-
-  // Tries any host API that might open a chat. Returns true on success.
-  async function showChat(c, chat) {
     const id = chat?.id || chat?.chat_id;
-    const tries = [
-      () => ctx.chats?.open?.(id), () => ctx.chat?.open?.(id), () => ctx.chat?.setActive?.(id),
-      () => ctx.chats?.setActive?.(id), () => ctx.navigate?.(`/chat/${id}`), () => ctx.ui?.openChat?.(id),
-      () => ctx.characters?.open?.(c.id), () => ctx.characters?.select?.(c.id)
-    ];
-    for (const t of tries) { try { const r = t(); if (r !== undefined) { await r; return true; } } catch { /* try next */ } }
-    return false;
+    if (!id) return fail('Got a chat without an id.');
+    recent = [c.id, ...recent.filter(x => x !== c.id)].slice(0, 12); save(REC_KEY, recent);
+    closeSheet();
+    goToChat(id);
+  }
+  // Lumiverse routes chats at /chat/<id>. Try an in-app route change first, reload if that didn't take.
+  async function goToChat(id) {
+    const target = '/chat/' + id;
+    if (location.pathname === target) return;
+    try { history.pushState({}, '', target); dispatchEvent(new PopStateEvent('popstate', { state: {} })); } catch { location.assign(target); return; }
+    await sleep(800);
+    let ok = false;
+    try { const a = await ctx.getActiveChat(); ok = (a?.id || a?.chat?.id || a?.chatId || a) === id; } catch { /* unknown */ }
+    if (!ok) location.assign(target);
   }
 
   async function diagnostics() {
-    const shape = o => o && typeof o === 'object' ? Object.fromEntries(Object.keys(o).map(k => [k, typeof o[k] === 'object' && o[k] ? Object.keys(o[k]).slice(0, 25) : typeof o[k]])) : typeof o;
-    const out = { ctx: shape(ctx), capabilities: ctx.host?.capabilities, path: location.pathname + location.hash };
-    try { const l = await getChars(true); out.charCount = l.length; out.folderNames = folderNames; out.charSample = l[0] && { ...l[0], data: undefined, description: undefined, first_mes: undefined, personality: undefined, scenario: undefined }; if (l[0]) { try { out.chatsSample = listOf(await api(`/chats?characterId=${l[0].id}`)).slice(0, 1); } catch (e) { out.chatsErr = String(e); } } } catch (e) { out.charsErr = String(e); }
+    const short = o => o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 40) : Array.isArray(v) ? `[array ${v.length}] ` + JSON.stringify(v).slice(0, 60) : v && typeof v === 'object' ? '{' + Object.keys(v).slice(0, 12).join(',') + '}' : v])) : o;
+    const out = { path: location.pathname };
+    try { out.permissions = await ctx.permissions.getGranted(); } catch (e) { out.permErr = String(e); }
+    try { const l = await getChars(true); out.charCount = l.length; out.charSample = short(l[0]);
+      try { const r = await ctx.chats.listForCharacter(l[0].id); out.ctxChats = Array.isArray(r) ? short(r[0]) : short(r); } catch (e) { out.ctxChatsErr = String(e); }
+      try { out.restChats = short(listOf(await api(`/chats?characterId=${l[0].id}`))[0]); } catch (e) { out.restChatsErr = String(e); }
+    } catch (e) { out.charsErr = String(e); }
+    out.endpoints = {};
+    for (const ep of ['/character-folders', '/characters/folders', '/folders', '/characters/tags', '/tags']) {
+      try { const r = await fetch(API + ep, { credentials: 'same-origin' }); out.endpoints[ep] = r.status + ' ' + (r.ok ? (await r.text()).slice(0, 150) : ''); } catch (e) { out.endpoints[ep] = String(e); }
+    }
     const txt = JSON.stringify(out, null, 1).slice(0, 6000);
     try { await navigator.clipboard.writeText(txt); toast('Diagnostics copied. Paste it to Claude.'); } catch { prompt('Copy this:', txt); }
   }
@@ -126,7 +138,7 @@ export function setup(ctx) {
       });
   }
   function folderOf(c) {
-    let f = c.folder ?? c.folder_name ?? c.folderName ?? c.folder_id ?? c.folderId ?? c.group ?? c.category;
+    let f = c.folder ?? c.extensions?.folder ?? c.folder_name ?? c.folderName ?? c.folder_id ?? c.folderId ?? c.group ?? c.category;
     if (f && typeof f === 'object') f = f.name || f.title || f.id;
     if (f && folderNames[f]) f = folderNames[f];
     return f ? String(f) : '';
@@ -196,63 +208,61 @@ export function setup(ctx) {
   }
   function closeSheet() { if (back) back.style.display = 'none'; }
 
-  // ---------- composer button ----------
-  btn = document.createElement('button');
-  btn.type = 'button'; btn.className = 'qcs-btn'; btn.innerHTML = ICON; btn.title = 'Quick character switch';
-  btn.addEventListener('click', openSheet);
-  document.body.append(btn);
+  // ---------- entry points ----------
+  // 1) Official input-bar action (shows in the composer's action menu with a real name).
+  let action = null;
+  try {
+    action = ctx.ui.registerInputBarAction({
+      id: 'quick-char-switch', label: 'Quick Character Switch', title: 'Quick Character Switch', name: 'Quick Character Switch',
+      description: 'Jump to another character', tooltip: 'Quick Character Switch', iconSvg: ICON, icon: ICON,
+      onClick: openSheet, onTrigger: openSheet, onSelect: openSheet, handler: openSheet, run: openSheet
+    }) || true;
+  } catch { action = null; }
 
-  const BLOCKED = '[role="dialog"], dialog, [aria-modal="true"]';
-  function composer() {
-    const c = [...document.querySelectorAll('textarea')].filter(t => {
-      if (t.closest(BLOCKED) || t.closest('.qcs-back') || t.disabled || t.readOnly) return false;
-      const r = t.getBoundingClientRect(), s = getComputedStyle(t);
-      if (r.width < 80 || r.height < 15 || s.display === 'none' || s.visibility === 'hidden') return false;
-      const top = document.elementFromPoint(Math.min(innerWidth - 1, r.left + r.width / 2), Math.min(innerHeight - 1, r.top + r.height / 2));
-      return !top || top === t || t.contains(top) || top.contains(t) || !!t.parentElement?.parentElement?.contains(top);
-    });
-    c.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
-    return c[0] || null;
+  // 2) Backup: a drawer tab with an open button (also findable in the command palette).
+  let tab = null;
+  try {
+    tab = ctx.ui.registerDrawerTab({ id: 'qcs', title: 'Quick Character Switch', shortName: 'Chars', headerTitle: 'Quick Character Switch',
+      description: 'Jump to another character', keywords: ['character', 'switch', 'quick', 'chat'], iconSvg: ICON });
+    const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Open character switcher';
+    open.style.cssText = 'margin:14px;padding:12px;border-radius:10px;border:1px solid var(--lumiverse-border,#444);background:var(--lumiverse-fill-subtle,#222);color:var(--lumiverse-text,#eee);font:inherit;cursor:pointer;width:calc(100% - 28px)';
+    open.onclick = openSheet; tab.root.append(open);
+  } catch { tab = null; }
+
+  // 3) Last resort, only if the official action failed: a small floating button OUTSIDE the toolbar, above the composer.
+  btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'qcs-btn'; btn.innerHTML = ICON; btn.title = 'Quick Character Switch';
+  btn.addEventListener('click', openSheet);
+  let obs = null, poll = 0, vv = null;
+  const evs = ['focusin', 'focusout', 'scroll', 'pointerup'];
+  if (!action) {
+    document.body.append(btn);
+    const composer = () => [...document.querySelectorAll('textarea')].filter(t => { const r = t.getBoundingClientRect(); return r.width > 80 && r.height > 15 && !t.closest('[role="dialog"],dialog,.qcs-back'); }).sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
+    const update = () => {
+      raf = 0;
+      const t = composer();
+      if (!t || (back && back.style.display === 'block')) { btn.style.display = 'none'; return; }
+      const tr = t.getBoundingClientRect();
+      let top = tr.top, n = t.parentElement;
+      for (let i = 0; i < 6 && n; i++, n = n.parentElement) { const r = n.getBoundingClientRect(); if (r.top < tr.top - 40) { top = r.top; break; } }
+      btn.style.display = 'flex';
+      btn.style.transform = `translate(${innerWidth - 44}px, ${Math.max(4, top - 40)}px)`;
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+    for (const n of evs) document.addEventListener(n, schedule, true);
+    addEventListener('resize', schedule);
+    vv = window.visualViewport; if (vv) { vv.addEventListener('resize', schedule); vv.addEventListener('scroll', schedule); }
+    poll = setInterval(schedule, 500);
+    obs = new MutationObserver(() => setTimeout(schedule, 150));
+    obs.observe(document.body, { childList: true, subtree: true });
+    schedule();
   }
-  function findToolbar(t) {
-    let n = t.parentElement;
-    for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
-      const rows = [...n.querySelectorAll('div')].filter(d => !t.contains(d) && [...d.children].filter(c => c.tagName === 'BUTTON' && c !== btn).length >= 4);
-      if (rows.length) return rows.sort((a, b) => b.children.length - a.children.length)[0];
-    }
-    return null;
-  }
-  function update() {
-    raf = 0;
-    const t = composer();
-    const bar = t && findToolbar(t);
-    if (bar) {
-      btn.classList.add('inline');
-      if (btn.parentElement !== bar) bar.append(btn);
-      btn.style.display = '';
-      return;
-    }
-    btn.classList.remove('inline');
-    if (btn.parentElement !== document.body) document.body.append(btn);
-    if (!t || (back && back.style.display === 'block')) { btn.style.display = 'none'; return; }
-    const r = t.getBoundingClientRect();
-    btn.style.display = 'flex';
-    btn.style.transform = `translate(${Math.max(4, r.right - 36)}px, ${Math.max(4, r.top - 36)}px)`;
-  }
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
-  for (const n of ['focusin', 'focusout', 'scroll', 'pointerup']) document.addEventListener(n, schedule, true);
-  addEventListener('resize', schedule);
-  const vv = window.visualViewport; if (vv) { vv.addEventListener('resize', schedule); vv.addEventListener('scroll', schedule); }
-  const poll = setInterval(schedule, 500);
-  const obs = new MutationObserver(() => setTimeout(schedule, 150));
-  obs.observe(document.body, { childList: true, subtree: true });
-  schedule();
 
   return () => {
-    for (const n of ['focusin', 'focusout', 'scroll', 'pointerup']) document.removeEventListener(n, schedule, true);
-    removeEventListener('resize', schedule);
-    if (vv) { vv.removeEventListener('resize', schedule); vv.removeEventListener('scroll', schedule); }
-    clearInterval(poll); obs.disconnect(); cancelAnimationFrame(raf);
+    clearInterval(poll); if (obs) obs.disconnect(); cancelAnimationFrame(raf);
+    try { action && action.destroy && action.destroy(); } catch { /* ignore */ }
+    try { action && action.remove && action.remove(); } catch { /* ignore */ }
+    try { tab && tab.destroy(); } catch { /* ignore */ }
     btn.remove(); if (back) back.remove(); removeStyle();
     try { ctx.dom.cleanup(); } catch { /* ignore */ }
   };
