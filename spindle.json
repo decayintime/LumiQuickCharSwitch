@@ -1,0 +1,10 @@
+{
+  "version": "0.1.0",
+  "name": "Quick Char Switch",
+  "identifier": "quick_char_switch",
+  "author": "Decayintime",
+  "github": "https://github.com/decayintime/LumiverseQuickChar",
+  "description": "A button on the composer that opens a searchable character grid, so you can jump to another character without opening tabs.",
+  "permissions": [],
+  "entry_frontend": "dist/frontend.js"
+}
