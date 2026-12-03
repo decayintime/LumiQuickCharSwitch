@@ -229,13 +229,15 @@ export function setup(ctx) {
     open.onclick = openSheet; tab.root.append(open);
   } catch { tab = null; }
 
-  // 3) Last resort, only if the official action failed: a small floating button OUTSIDE the toolbar, above the composer.
+  // 3) Always-on floating button OUTSIDE the toolbar, above the composer (works even if 1 and 2 don't show).
   btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'qcs-btn'; btn.innerHTML = ICON; btn.title = 'Quick Character Switch';
   btn.addEventListener('click', openSheet);
   let obs = null, poll = 0, vv = null;
+  console.log('[QuickCharSwitch] loaded', { inputBarAction: !!action, drawerTab: !!tab });
+  toast(`Quick Char Switch loaded (menu: ${action ? 'yes' : 'no'}, tab: ${tab ? 'yes' : 'no'})`, 2500);
   const evs = ['focusin', 'focusout', 'scroll', 'pointerup'];
-  if (!action) {
+  {
     document.body.append(btn);
     const composer = () => [...document.querySelectorAll('textarea')].filter(t => { const r = t.getBoundingClientRect(); return r.width > 80 && r.height > 15 && !t.closest('[role="dialog"],dialog,.qcs-back'); }).sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
     const update = () => {
